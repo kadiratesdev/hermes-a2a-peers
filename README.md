@@ -71,6 +71,7 @@ Tips:
 | Peers | Allowlisted `a2a_agents` only. Status, latency, last seen, last error. |
 | Probe | Reads the Agent Card. Skills stay in a collapsed panel. |
 | Chat | Prompt goes to the selected node. `Ctrl+Enter` / `⌘+Enter` sends. |
+| WhatsApp / CLI | `/node <id> <message>` sends to a configured peer. `/node` lists ids only. |
 | Conversations | Many conversations per node. Titles default to the first user line; rename anytime. |
 | Theme | Inherits the active Dashboard theme. No private color palette. |
 
@@ -91,6 +92,7 @@ The plugin backend:
 
 - injects auth on the server
 - refuses arbitrary URLs, remote context IDs, timeouts, and metrics paths from the browser
+- `/node` accepts only configured peer ids (no `http://` target) and redacts configured secrets in the reply
 - keeps Authorization on same-origin redirects only
 - redacts configured secrets even if a peer reflects them
 - bounds message size, response size, and timeouts
@@ -114,6 +116,8 @@ Layout:
 
 ```
 plugin.yaml
+__init__.py
+node_command.py
 dashboard/manifest.json
 dashboard/plugin_api.py
 dashboard/src/{index.js,style.css}
