@@ -1,0 +1,6 @@
+name: hermes-a2a-peers
+label: A2A Peers
+description: Standalone Hermes Dashboard plugin for direct A2A peer communication
+author: Abdulkadir Ateş
+version: 0.1.0
+kind: standalone

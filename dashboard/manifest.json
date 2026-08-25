@@ -1,0 +1,15 @@
+{
+  "name": "hermes-a2a-peers",
+  "label": "A2A Peers",
+  "description": "Direct A2A peer chat for configured a2a_agents. Bypasses home routing.",
+  "icon": "Globe",
+  "version": "0.1.0",
+  "kind": "standalone",
+  "tab": {
+    "path": "/a2a-peers",
+    "position": "after:chat"
+  },
+  "entry": "dist/index.js",
+  "css": "dist/style.css",
+  "api": "plugin_api.py"
+}
