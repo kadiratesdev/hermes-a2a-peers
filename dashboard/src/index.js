@@ -1,239 +1,682 @@
 (function () {
   "use strict";
-  var SDK = (window.__HERMES_PLUGIN_SDK__ || {});
+
+  var SDK = window.__HERMES_PLUGIN_SDK__ || {};
   var React = SDK.React || window.React || null;
   var hooks = SDK.hooks || {};
-  var useState = hooks.useState || (React && React.useState) || function (i) { return [i, function () {}]; };
+  var useState = hooks.useState || (React && React.useState) || function (initial) { return [initial, function () {}]; };
   var useEffect = hooks.useEffect || (React && React.useEffect) || function () {};
-  var useCallback = hooks.useCallback || function (fn) { return fn; };
+  var useCallback = hooks.useCallback || (React && React.useCallback) || function (fn) { return fn; };
+  var useRef = hooks.useRef || (React && React.useRef) || function (value) { return { current: value }; };
   var comps = SDK.components || {};
+  var Button = comps.Button || "button";
+  var Badge = comps.Badge || "span";
+  var Label = comps.Label || "label";
   var hasReact = !!React && !!React.createElement;
+  var isoTimeAgo = SDK.utils && SDK.utils.isoTimeAgo;
+  var timeAgo = SDK.utils && SDK.utils.timeAgo;
 
   function el(type, props) {
     var children = Array.prototype.slice.call(arguments, 2);
     if (!hasReact) {
-      var d = document.createElement("div");
-      d.textContent = children.join(" ");
-      return d;
+      var fallback = document.createElement("div");
+      fallback.textContent = children.join(" ");
+      return fallback;
     }
     return React.createElement.apply(React, [type, props].concat(children));
   }
 
-  function textNode(s) {
-    return String(s == null ? "" : s);
+  function textNode(value) {
+    return String(value == null ? "" : value);
   }
 
-  function fetchJSON(path, opts) {
+  function fetchJSON(path, options) {
     var sdkFetch = SDK.fetchJSON || (SDK.api && SDK.api.fetchJSON);
-    if (sdkFetch) return sdkFetch(path, opts);
-    if (window.__HERMES_PLUGIN_SDK__ && window.__HERMES_PLUGIN_SDK__.fetchJSON) return window.__HERMES_PLUGIN_SDK__.fetchJSON(path, opts);
+    if (sdkFetch) return sdkFetch(path, options);
     return Promise.reject(new Error("SDK.fetchJSON unavailable"));
   }
 
+  function nodeState(node) {
+    if (!node) return "unknown";
+    if (node.last_error || node.status === "offline" || node.online === false) return "offline";
+    if (node.online || node.status === "online") return "online";
+    return "unchecked";
+  }
+
+  function nodeStateLabel(node, probing) {
+    if (probing) return "Checking";
+    var state = nodeState(node);
+    if (state === "online") return "Online";
+    if (state === "offline") return "Offline";
+    return "Not checked";
+  }
+
+  function nodeStateTone(node) {
+    var state = nodeState(node);
+    if (state === "online") return "success";
+    if (state === "offline") return "destructive";
+    return "outline";
+  }
+
+  function formatLastSeen(value) {
+    if (!value) return "Never";
+    if (isoTimeAgo) {
+      try { return isoTimeAgo(String(value)); } catch (_error) {}
+    }
+    return String(value);
+  }
+
+  function conversationLabel(conversation, index) {
+    var title = conversation && conversation.title && String(conversation.title).trim();
+    if (title) return title;
+    return "Conversation " + String(index + 1);
+  }
+
   function A2APeersApp() {
-    var _a = useState([]), nodes = _a[0], setNodes = _a[1];
-    var _b = useState(null), selected = _b[0], setSelected = _b[1];
-    var _c = useState(""), draft = _c[0], setDraft = _c[1];
-    var _d = useState(null), curHandle = _d[0], setCurHandle = _d[1];
-    var _e = useState([]), transcript = _e[0], setTranscript = _e[1];
-    var _f = useState(""), error = _f[0], setError = _f[1];
-    var _g = useState(false), loading = _g[0], setLoading = _g[1];
-    var _h = useState(false), probing = _h[0], setProbing = _h[1];
-    var _j = useState(null), probeInfo = _j[0], setProbeInfo = _j[1];
-    var _k = useState(""), taskState = _k[0], setTaskState = _k[1];
+    var _nodes = useState([]), nodes = _nodes[0], setNodes = _nodes[1];
+    var _selected = useState(null), selected = _selected[0], setSelected = _selected[1];
+    var _draft = useState(""), draft = _draft[0], setDraft = _draft[1];
+    var _handle = useState(null), curHandle = _handle[0], setCurHandle = _handle[1];
+    var _conversations = useState([]), conversations = _conversations[0], setConversations = _conversations[1];
+    var _transcript = useState([]), transcript = _transcript[0], setTranscript = _transcript[1];
+    var _error = useState(""), error = _error[0], setError = _error[1];
+    var _loading = useState(false), loading = _loading[0], setLoading = _loading[1];
+    var _loadingNodes = useState(true), loadingNodes = _loadingNodes[0], setLoadingNodes = _loadingNodes[1];
+    var _probing = useState(false), probing = _probing[0], setProbing = _probing[1];
+    var _probeInfo = useState(null), probeInfo = _probeInfo[0], setProbeInfo = _probeInfo[1];
+    var _taskState = useState(""), taskState = _taskState[0], setTaskState = _taskState[1];
+    var _inspectorOpen = useState(false), inspectorOpen = _inspectorOpen[0], setInspectorOpen = _inspectorOpen[1];
+    var _renamingHandle = useState(null), renamingHandle = _renamingHandle[0], setRenamingHandle = _renamingHandle[1];
+    var _renameDraft = useState(""), renameDraft = _renameDraft[0], setRenameDraft = _renameDraft[1];
+    var composerRef = useRef(null);
+    var selectedRef = useRef(selected);
+    var probeRequestRef = useRef(0);
+    var transcriptRequestRef = useRef(0);
+    selectedRef.current = selected;
 
     var loadNodes = useCallback(function () {
+      setLoadingNodes(true);
       setError("");
       return fetchJSON("/api/plugins/hermes-a2a-peers/nodes").then(function (data) {
-        var list = (data && data.nodes) ? data.nodes : (Array.isArray(data) ? data : []);
+        var list = data && data.nodes ? data.nodes : (Array.isArray(data) ? data : []);
         setNodes(list);
-        if (list.length && !selected) setSelected(list[0].id);
-        else if (list.length && selected && !list.some(function (n) { return n.id === selected; })) setSelected(list[0].id);
-      }).catch(function (e) {
-        setError(textNode(e && e.message ? e.message : String(e)));
+        setSelected(function (current) {
+          if (current && list.some(function (node) { return node.id === current; })) return current;
+          return list.length ? list[0].id : null;
+        });
+        return list;
+      }).catch(function (requestError) {
+        setError(textNode(requestError && requestError.message ? requestError.message : requestError));
+        return [];
+      }).then(function (list) {
+        setLoadingNodes(false);
+        return list;
       });
-    }, [selected]);
+    }, []);
 
-    useEffect(function () { loadNodes(); }, [loadNodes]);
+    var doProbe = useCallback(function (nodeId) {
+      var target = nodeId || selectedRef.current;
+      if (!target) return Promise.resolve(null);
+      var requestId = probeRequestRef.current + 1;
+      probeRequestRef.current = requestId;
+      if (target === selectedRef.current) {
+        setProbing(true);
+        setError("");
+      }
+      return fetchJSON(
+        "/api/plugins/hermes-a2a-peers/nodes/" + encodeURIComponent(target) + "/probe",
+        { method: "POST", body: JSON.stringify({}) }
+      ).then(function (data) {
+        if (requestId !== probeRequestRef.current) return data;
+        var card = data.card || data;
+        if (target === selectedRef.current) setProbeInfo(card);
+        setNodes(function (previous) {
+          return previous.map(function (node) {
+            if (node.id !== target) return node;
+            return Object.assign({}, node, {
+              status: "online",
+              online: true,
+              last_seen: data.last_seen,
+              last_error: null,
+              latency_ms: data.latency_ms != null ? data.latency_ms : data.latency,
+              card: data.card || card
+            });
+          });
+        });
+        return data;
+      }).catch(function (requestError) {
+        if (requestId !== probeRequestRef.current) return null;
+        var message = textNode(requestError && requestError.message ? requestError.message : requestError);
+        if (target === selectedRef.current) setProbeInfo(null);
+        setNodes(function (previous) {
+          return previous.map(function (node) {
+            return node.id === target
+              ? Object.assign({}, node, { status: "offline", online: false, last_error: message })
+              : node;
+          });
+        });
+        if (target === selectedRef.current) setError("Probe failed: " + message);
+        return null;
+      }).then(function (result) {
+        if (requestId === probeRequestRef.current && target === selectedRef.current) setProbing(false);
+        return result;
+      });
+    }, []);
 
-    useEffect(function () {
-      if (!selected) return;
-      var node = nodes.find(function (n) { return n.id === selected; });
-      if (node && node.card) setProbeInfo(node.card);
-    }, [nodes, selected]);
+    var loadTranscript = useCallback(function (handle, nodeId) {
+      var target = nodeId || selectedRef.current;
+      if (!target || !handle) return Promise.resolve([]);
+      var requestId = transcriptRequestRef.current + 1;
+      transcriptRequestRef.current = requestId;
+      return fetchJSON(
+        "/api/plugins/hermes-a2a-peers/nodes/" + encodeURIComponent(target) +
+        "/conversations/" + encodeURIComponent(handle) + "?limit=50"
+      ).then(function (data) {
+        var messages = data.messages || data.transcript || data.history || [];
+        if (
+          requestId === transcriptRequestRef.current &&
+          target === selectedRef.current &&
+          Array.isArray(messages)
+        ) {
+          setTranscript(messages);
+        }
+        return messages;
+      }).catch(function (requestError) {
+        if (requestId === transcriptRequestRef.current && target === selectedRef.current) {
+          setError("Could not refresh transcript: " + textNode(requestError && requestError.message ? requestError.message : requestError));
+        }
+        return [];
+      });
+    }, []);
 
-    var doProbe = useCallback(function () {
-      if (!selected) return;
-      setProbing(true);
-      setError("");
-      fetchJSON("/api/plugins/hermes-a2a-peers/nodes/" + encodeURIComponent(selected) + "/probe", { method: "POST", body: JSON.stringify({}) }).then(function (data) {
-        setProbeInfo(data.card || data);
-        setNodes(function (prev) { return prev.map(function (n) { return n.id === selected ? Object.assign({}, n, { status: "online", online: true, last_seen: data.last_seen, last_error: null, latency_ms: data.latency_ms != null ? data.latency_ms : data.latency, card: data.card }) : n; }); });
-      }).catch(function (e) {
-        var msg = e && e.message ? e.message : String(e);
-        setError(textNode(msg));
-        setProbeInfo(null);
-      }).then(function () { setProbing(false); });
-    }, [selected]);
-
-    var loadTranscript = useCallback(function (handle) {
-      if (!selected || !handle) return;
-      fetchJSON("/api/plugins/hermes-a2a-peers/nodes/" + encodeURIComponent(selected) + "/conversations/" + encodeURIComponent(handle) + "?limit=50").then(function (data) {
-        var msgs = data.messages || data.transcript || data.history || [];
-        if (Array.isArray(msgs)) setTranscript(msgs);
-      }).catch(function () {});
-    }, [selected]);
+    var loadConversations = useCallback(function (nodeId) {
+      var target = nodeId || selectedRef.current;
+      if (!target) return Promise.resolve([]);
+      return fetchJSON(
+        "/api/plugins/hermes-a2a-peers/nodes/" + encodeURIComponent(target) +
+        "/conversations?limit=100"
+      ).then(function (data) {
+        var list = data && Array.isArray(data.conversations) ? data.conversations : [];
+        if (target !== selectedRef.current) return list;
+        setConversations(list);
+        if (!list.length) {
+          transcriptRequestRef.current += 1;
+          setCurHandle(null);
+          setTranscript([]);
+          return list;
+        }
+        var nextHandle = textNode(list[0].handle);
+        setCurHandle(nextHandle);
+        setTranscript([]);
+        return loadTranscript(nextHandle, target).then(function () { return list; });
+      }).catch(function (requestError) {
+        if (target === selectedRef.current) {
+          setError("Could not list conversations: " + textNode(requestError && requestError.message ? requestError.message : requestError));
+        }
+        return [];
+      });
+    }, [loadTranscript]);
 
     var send = useCallback(function () {
-      if (!selected) return;
-      var msg = draft.trim();
-      if (!msg) { setError("message is required"); return; }
-      if (msg.length > 20000) { setError("message too large"); return; }
+      if (!selected || loading) return;
+      var target = selected;
+      var message = draft.trim();
+      if (!message) {
+        setError("Message is required");
+        return;
+      }
+      if (message.length > 20000) {
+        setError("Message is too large");
+        return;
+      }
+
       setLoading(true);
       setError("");
-      setTaskState("");
-      var body = { message: msg };
+      setTaskState("sending");
+      var body = { message: message };
       if (curHandle) body.handle = curHandle;
-      fetchJSON("/api/plugins/hermes-a2a-peers/nodes/" + encodeURIComponent(selected) + "/messages", { method: "POST", body: JSON.stringify(body) }).then(function (data) {
-        var h = data.handle || data.id || data.conversation;
-        if (h) setCurHandle(h);
+
+      fetchJSON(
+        "/api/plugins/hermes-a2a-peers/nodes/" + encodeURIComponent(target) + "/messages",
+        { method: "POST", body: JSON.stringify(body) }
+      ).then(function (data) {
+        if (target !== selectedRef.current) return [];
+        var handle = data.handle || data.id || data.conversation || curHandle;
+        if (handle) {
+          var now = Date.now() / 1000;
+          setCurHandle(handle);
+          setConversations(function (previous) {
+            var existing = previous.find(function (item) { return item.handle === handle; });
+            var current = {
+              handle: handle,
+              created_at: existing ? existing.created_at : now,
+              last_used: now,
+              title: existing && existing.title ? existing.title : message.split("\n")[0].trim().slice(0, 80)
+            };
+            return [current].concat(previous.filter(function (item) { return item.handle !== handle; }));
+          });
+        }
         setTaskState(textNode(data.state || "completed"));
         setDraft("");
-        if (h) loadTranscript(h);
-        else if (curHandle) loadTranscript(curHandle);
-      }).catch(function (e) {
-        setError(textNode(e && e.message ? e.message : String(e)));
-      }).then(function () { setLoading(false); });
-    }, [selected, draft, curHandle, loadTranscript]);
+        if (handle) return loadTranscript(handle, target);
+        return [];
+      }).catch(function (requestError) {
+        if (target === selectedRef.current) {
+          setTaskState("failed");
+          setError(textNode(requestError && requestError.message ? requestError.message : requestError));
+        }
+      }).then(function () {
+        setLoading(false);
+        if (target === selectedRef.current && composerRef.current && composerRef.current.focus) composerRef.current.focus();
+      });
+    }, [selected, loading, draft, curHandle, loadTranscript]);
 
     var newConversation = useCallback(function () {
+      transcriptRequestRef.current += 1;
       setCurHandle(null);
       setTranscript([]);
       setTaskState("");
       setError("");
       setDraft("");
+      setRenamingHandle(null);
+      if (composerRef.current && composerRef.current.focus) composerRef.current.focus();
+    }, []);
+
+    var renameConversation = useCallback(function (handle, title) {
+      var target = selectedRef.current;
+      var nextTitle = String(title || "").trim();
+      if (!target || !handle || !nextTitle) return Promise.resolve(null);
+      return fetchJSON(
+        "/api/plugins/hermes-a2a-peers/nodes/" + encodeURIComponent(target) +
+        "/conversations/" + encodeURIComponent(handle),
+        { method: "PATCH", body: JSON.stringify({ title: nextTitle }) }
+      ).then(function (data) {
+        if (target !== selectedRef.current) return data;
+        var saved = textNode(data && data.title ? data.title : nextTitle);
+        setConversations(function (previous) {
+          return previous.map(function (item) {
+            return item.handle === handle ? Object.assign({}, item, { title: saved }) : item;
+          });
+        });
+        setRenamingHandle(null);
+        return data;
+      }).catch(function (requestError) {
+        if (target === selectedRef.current) {
+          setError("Could not rename conversation: " + textNode(requestError && requestError.message ? requestError.message : requestError));
+        }
+        return null;
+      });
     }, []);
 
     useEffect(function () {
-      if (curHandle && selected) loadTranscript(curHandle);
-    }, [curHandle, selected, loadTranscript]);
+      loadNodes();
+    }, [loadNodes]);
+
+    useEffect(function () {
+      if (selected) {
+        doProbe(selected);
+        loadConversations(selected);
+      }
+    }, [selected, doProbe, loadConversations]);
+
 
     if (!hasReact) {
-      return el("div", { className: "a2a-peers-root" }, textNode("A2A Peers requires host React SDK"));
+      return el("div", { className: "a2a-peers-root" }, "A2A Peers requires the host React SDK");
     }
 
-    var selectedNode = nodes.find(function (n) { return n.id === selected; }) || null;
+    var selectedNode = nodes.find(function (node) { return node.id === selected; }) || null;
+    var capabilities = probeInfo && probeInfo.capabilities && !Array.isArray(probeInfo.capabilities)
+      ? probeInfo.capabilities
+      : {};
+    var enabledCapabilities = Object.keys(capabilities).filter(function (key) { return !!capabilities[key]; });
+    var skills = probeInfo && Array.isArray(probeInfo.skills) ? probeInfo.skills : [];
 
-    var railChildren = nodes.length ? nodes.map(function (n) {
-      var isSel = n.id === selected;
-      var statusText = n.status || (n.last_error ? "error" : "idle");
-      return el("div", {
-        key: n.id,
-        className: "a2a-peers-card" + (isSel ? " a2a-peers-card-selected" : ""),
-        onClick: function () { setSelected(n.id); setCurHandle(null); setTranscript([]); setTaskState(""); setError(""); setProbeInfo(n.card || null); },
-        onKeyDown: function (event) {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            setSelected(n.id); setCurHandle(null); setTranscript([]); setTaskState(""); setError(""); setProbeInfo(n.card || null);
-          }
-        },
-        role: "button",
-        tabIndex: 0,
-        "aria-pressed": isSel
-      },
-        el("div", { className: "a2a-peers-node-id" }, textNode(n.id)),
-        n.description ? el("div", { className: "a2a-peers-meta" }, textNode(n.description)) : null,
-        el("div", { className: "a2a-peers-meta" },
-          el("span", { className: "a2a-peers-badge " + (n.last_error ? "a2a-peers-badge-err" : "a2a-peers-badge-ok") }, textNode(statusText)),
-          n.latency_ms != null ? el("span", { className: "a2a-peers-badge" }, textNode(n.latency_ms + " ms")) : null,
-          n.last_seen ? el("span", { className: "a2a-peers-badge" }, textNode("last seen " + String(n.last_seen))) : null
-        ),
-        n.last_error ? el("div", { className: "a2a-peers-error" }, textNode(n.last_error)) : null
-      );
-    }) : [el("div", { key: "empty", className: "a2a-peers-empty" }, textNode("No A2A peers are configured in Hermes."))];
+    function chooseNode(node) {
+      if (node.id === selected) return;
+      selectedRef.current = node.id;
+      transcriptRequestRef.current += 1;
+      setSelected(node.id);
+      setProbeInfo(node.card || null);
+      setCurHandle(null);
+      setConversations([]);
+      setTranscript([]);
+      setTaskState("");
+      setError("");
+      setDraft("");
+      setRenamingHandle(null);
+      setInspectorOpen(false);
+    }
 
-    var detailChildren = [];
-    if (!selectedNode) {
-      detailChildren.push(el("div", { key: "none", className: "a2a-peers-empty" }, textNode("Select a node from the rail.")));
-    } else {
-      detailChildren.push(el("div", { key: "hdr", className: "a2a-peers-card" },
-        el("div", { className: "a2a-peers-node-id" }, textNode(selectedNode.id)),
-        selectedNode.description ? el("div", { className: "a2a-peers-meta" }, textNode(selectedNode.description)) : null,
-        el("div", { className: "a2a-peers-meta" },
-          el("span", { className: "a2a-peers-badge" }, textNode("status " + textNode(selectedNode.status || (selectedNode.last_error ? "error" : "ok")))),
-          selectedNode.latency_ms != null ? el("span", { className: "a2a-peers-badge" }, textNode("latency " + String(selectedNode.latency_ms) + " ms")) : null,
-          selectedNode.last_seen ? el("span", { className: "a2a-peers-badge" }, textNode("last seen " + String(selectedNode.last_seen))) : null
-        ),
-        selectedNode.last_error ? el("div", { className: "a2a-peers-error" }, textNode(selectedNode.last_error)) : null,
-        el("div", { className: "a2a-peers-actions", style: { marginTop: "0.6rem" } },
-          el("button", { className: "a2a-peers-btn-secondary a2a-peers-btn", onClick: doProbe, disabled: probing }, textNode(probing ? "Probing…" : "Probe Agent Card"))
-        )
-      ));
-
-      if (probeInfo) {
-        var skills = probeInfo.skills || [];
-        var capabilities = probeInfo.capabilities || {};
-        var enabledCapabilities = Object.keys(capabilities).filter(function (key) { return capabilities[key]; });
-        detailChildren.push(el("div", { key: "card", className: "a2a-peers-card" },
-          el("div", { style: { fontWeight: 600, marginBottom: "0.35rem" } }, textNode(probeInfo.name || selectedNode.id)),
-          probeInfo.description ? el("div", { className: "a2a-peers-empty", style: { whiteSpace: "pre-wrap" } }, textNode(probeInfo.description)) : null,
-          probeInfo.version ? el("div", { className: "a2a-peers-meta" }, textNode("version " + textNode(probeInfo.version))) : null,
-          probeInfo.protocol ? el("div", { className: "a2a-peers-meta" }, textNode("protocol " + textNode(probeInfo.protocol))) : null,
-          el("div", { className: "a2a-peers-meta" }, textNode("authRequired " + String(!!probeInfo.authRequired))),
-          el("div", { className: "a2a-peers-meta" }, textNode("capabilities " + (enabledCapabilities.length ? enabledCapabilities.join(", ") : "none advertised"))),
-          skills.length ? el("div", { className: "a2a-peers-skills" }, skills.map(function (s, i) {
-            return el("div", { key: s.id || String(i), className: "a2a-peers-skill" },
-              el("div", { className: "a2a-peers-skill-name" }, textNode(s.name || s.id || "skill")),
-              s.description ? el("div", { className: "a2a-peers-skill-desc" }, textNode(s.description)) : null,
-              s.tags && s.tags.length ? el("div", { className: "a2a-peers-meta" }, textNode(s.tags.join(", "))) : null
-            );
-          })) : el("div", { className: "a2a-peers-empty" }, textNode("No skills advertised"))
-        ));
+    function chooseConversation(handle) {
+      if (!handle) {
+        newConversation();
+        return;
       }
+      if (handle === curHandle) return;
+      transcriptRequestRef.current += 1;
+      setCurHandle(handle);
+      setTranscript([]);
+      setTaskState("");
+      setError("");
+      setDraft("");
+      loadTranscript(handle, selected);
+    }
 
-      detailChildren.push(el("div", { key: "composer", className: "a2a-peers-card a2a-peers-composer" },
-        el("div", { style: { fontWeight: 600 } }, textNode(curHandle ? "Continue conversation" : "New conversation")),
-        curHandle ? el("div", { className: "a2a-peers-meta" }, textNode("handle " + curHandle.slice(0, 16) + "…")) : null,
+    var peerOptions = loadingNodes
+      ? [el("div", { key: "loading", className: "a2a-peers-nav-empty" }, "Loading peers…")]
+      : nodes.length
+        ? nodes.map(function (node) {
+            var isSelected = node.id === selected;
+            var state = nodeState(node);
+            return el(Button, {
+              key: node.id,
+              type: "button",
+              ghost: !isSelected,
+              className: "a2a-peers-peer-option" + (isSelected ? " a2a-peers-peer-option-selected" : ""),
+              "aria-pressed": isSelected,
+              "aria-current": isSelected ? "true" : undefined,
+              "aria-label": textNode(node.id) + ", " + nodeStateLabel(node, probing && isSelected),
+              onClick: function () { chooseNode(node); },
+              onKeyDown: function (event) {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  chooseNode(node);
+                }
+              }
+            },
+              el("span", { className: "a2a-peers-peer-copy" },
+                el("span", { className: "a2a-peers-node-id" }, textNode(node.id)),
+                node.description
+                  ? el("span", { className: "a2a-peers-peer-description" }, textNode(node.description))
+                  : null
+              ),
+              el("span", {
+                className: "a2a-peers-status-dot a2a-peers-status-dot-" + state,
+                title: nodeStateLabel(node, probing && isSelected),
+                "aria-hidden": "true"
+              })
+            );
+          })
+        : [el("div", { key: "empty", className: "a2a-peers-nav-empty" },
+            el("strong", null, "No peers configured"),
+            el("span", null, "Enable an A2A agent to start a direct session.")
+          )];
+
+    var transcriptContent = transcript.length
+      ? transcript.map(function (message, index) {
+          var role = textNode(message.role).toLowerCase();
+          var isUser = role.indexOf("user") !== -1;
+          return el("article", {
+            key: textNode(message.id || index),
+            className: "a2a-peers-message " + (isUser ? "a2a-peers-message-user" : "a2a-peers-message-agent")
+          },
+            el("div", { className: "a2a-peers-message-role" }, isUser ? "You" : textNode((probeInfo && probeInfo.name) || (selectedNode && selectedNode.id) || "Peer")),
+            el("div", { className: "a2a-peers-message-body" }, textNode(message.text || message.content || ""))
+          );
+        })
+      : [el("div", { key: "empty", className: "a2a-peers-conversation-empty" },
+          el("div", { className: "a2a-peers-empty-mark", "aria-hidden": "true" }, "↗"),
+          el("h2", null, selectedNode ? "Start a direct conversation" : "Select a peer"),
+          el("p", null, selectedNode
+            ? "Your message goes directly to " + selectedNode.id + " without a home routing model turn."
+            : "Choose a configured A2A peer from the left to inspect and message it."),
+          selectedNode && skills.length
+            ? el("div", { className: "a2a-peers-empty-hint" }, skills.length + " advertised skills available in Agent details")
+            : null
+        )];
+
+    var conversation = el("main", { className: "a2a-peers-conversation", "aria-label": "Direct A2A conversation" },
+      el("header", { className: "a2a-peers-conversation-header" },
+        el("div", { className: "a2a-peers-conversation-title" },
+          el("div", { className: "a2a-peers-title-row" },
+            el("h2", null, selectedNode ? textNode(selectedNode.id) : "No peer selected"),
+            selectedNode ? el(Badge, {
+              tone: nodeStateTone(selectedNode),
+              className: "a2a-peers-state-badge " + (nodeState(selectedNode) === "offline" ? "a2a-peers-badge-err" : "")
+            }, nodeStateLabel(selectedNode, probing)) : null
+          ),
+          selectedNode && selectedNode.description
+            ? el("p", null, textNode(selectedNode.description))
+            : el("p", null, "Direct A2A session")
+        ),
+        selectedNode ? el("div", { className: "a2a-peers-header-actions" },
+          el(Button, {
+            type: "button",
+            outlined: true,
+            size: "sm",
+            onClick: function () { doProbe(selected); },
+            disabled: probing
+          }, probing ? "Checking…" : "Probe"),
+          el(Button, {
+            type: "button",
+            outlined: true,
+            size: "sm",
+            onClick: newConversation,
+            disabled: loading || (!curHandle && !transcript.length && !draft)
+          }, "New conversation")
+        ) : null
+      ),
+      el("section", { className: "a2a-peers-transcript-viewport", "aria-live": "polite" },
+        transcriptContent,
+        taskState ? el("div", { className: "a2a-peers-task-state" },
+          el("span", { className: "a2a-peers-task-state-label" }, "Remote state"),
+          el(Badge, { tone: taskState === "failed" ? "destructive" : "outline" }, textNode(taskState))
+        ) : null,
+        error ? el("div", { className: "a2a-peers-error", role: "alert" }, textNode(error)) : null
+      ),
+      el("footer", { className: "a2a-peers-composer-dock" },
+        el(Label, { htmlFor: "a2a-peers-message", className: "a2a-peers-composer-label" },
+          selectedNode ? "Message " + selectedNode.id : "Message"
+        ),
         el("textarea", {
+          id: "a2a-peers-message",
+          ref: composerRef,
           className: "a2a-peers-textarea",
           value: draft,
-          placeholder: "Message the peer…",
+          rows: 3,
+          maxLength: 20000,
+          placeholder: selectedNode ? "Ask " + selectedNode.id + " to do something…" : "Select a peer first…",
           "aria-label": "Message the selected A2A peer",
-          onChange: function (e) { setDraft(e.target.value); }
+          disabled: !selectedNode || loading,
+          onChange: function (event) { setDraft(event.target.value); },
+          onKeyDown: function (event) {
+            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault();
+              if (selectedNode && !loading && draft.trim()) send();
+            }
+          }
         }),
-        el("div", { className: "a2a-peers-actions" },
-          el("button", { className: "a2a-peers-btn", onClick: send, disabled: loading || !draft.trim() }, textNode(loading ? "Sending…" : "Send")),
-          el("button", { className: "a2a-peers-btn a2a-peers-btn-secondary", onClick: newConversation }, textNode("New"))
-        ),
-        error ? el("div", { className: "a2a-peers-error", role: "alert" }, textNode(error)) : null,
-        taskState ? el("div", { className: "a2a-peers-meta", "aria-live": "polite" }, textNode("Remote state: " + taskState)) : null
-      ));
+        el("div", { className: "a2a-peers-composer-footer" },
+          el("div", { className: "a2a-peers-composer-meta" },
+            curHandle ? el("span", null, "Continuing conversation") : el("span", null, "New conversation"),
+            el("span", null, draft.length.toLocaleString() + " / 20,000"),
+            el("span", null, "Ctrl/⌘ + Enter to send")
+          ),
+          el(Button, {
+            type: "button",
+            onClick: send,
+            disabled: !selectedNode || loading || !draft.trim()
+          }, loading ? "Sending…" : "Send message")
+        )
+      )
+    );
 
-      if (transcript.length) {
-        detailChildren.push(el("div", { key: "transcript", className: "a2a-peers-card a2a-peers-transcript" },
-          el("div", { style: { fontWeight: 600 } }, textNode("Transcript")),
-          transcript.map(function (m, idx) {
-            var isUser = String(m.role).toLowerCase().indexOf("user") !== -1;
-            return el("div", { key: String(idx), className: "a2a-peers-msg " + (isUser ? "a2a-peers-msg-user" : "a2a-peers-msg-agent") }, textNode(m.text || ""));
-          })
-        ));
-      }
-    }
+    var conversationItems = conversations.length
+      ? conversations.map(function (conversation, index) {
+          var isActive = conversation.handle === curHandle;
+          var isRenaming = renamingHandle === conversation.handle;
+          var lastUsed = Number(conversation.last_used);
+          var when = "";
+          if (timeAgo && Number.isFinite(lastUsed) && lastUsed > 0) {
+            try { when = timeAgo(lastUsed * 1000); } catch (_error) {}
+          }
+          return el("div", {
+            key: conversation.handle,
+            className: "a2a-peers-conversation-item" + (isActive ? " a2a-peers-conversation-item-active" : "")
+          },
+            isRenaming
+              ? el("form", {
+                  className: "a2a-peers-rename-form",
+                  onSubmit: function (event) {
+                    event.preventDefault();
+                    renameConversation(conversation.handle, renameDraft);
+                  }
+                },
+                  el("input", {
+                    className: "a2a-peers-rename-input",
+                    value: renameDraft,
+                    maxLength: 80,
+                    "aria-label": "Rename conversation",
+                    autoFocus: true,
+                    onChange: function (event) { setRenameDraft(event.target.value); },
+                    onKeyDown: function (event) {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setRenamingHandle(null);
+                      }
+                    }
+                  }),
+                  el(Button, { type: "submit", outlined: true, size: "sm" }, "Save")
+                )
+              : el(Button, {
+                  type: "button",
+                  ghost: !isActive,
+                  className: "a2a-peers-conversation-pick",
+                  "aria-pressed": isActive,
+                  "aria-label": "Switch conversation",
+                  onClick: function () { chooseConversation(conversation.handle); }
+                },
+                  el("span", { className: "a2a-peers-conversation-name" }, conversationLabel(conversation, index)),
+                  when ? el("span", { className: "a2a-peers-conversation-when" }, when) : null
+                ),
+            isRenaming
+              ? null
+              : el(Button, {
+                  type: "button",
+                  ghost: true,
+                  size: "sm",
+                  className: "a2a-peers-rename-trigger",
+                  "aria-label": "Rename conversation",
+                  onClick: function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setRenamingHandle(conversation.handle);
+                    setRenameDraft(conversationLabel(conversation, index));
+                  }
+                }, "Rename")
+          );
+        })
+      : [el("div", { key: "empty", className: "a2a-peers-nav-empty" },
+          el("strong", null, "No conversations yet"),
+          el("span", null, "Send a message to start one. The first line becomes the title.")
+        )];
+
+    var inspector = el("aside", { className: "a2a-peers-inspector", "aria-label": "Agent details and conversations" },
+      el("details", {
+        className: "a2a-peers-skills-panel",
+        open: inspectorOpen,
+        onToggle: function (event) { setInspectorOpen(!!event.target.open); }
+      },
+        el("summary", null,
+          el("span", null, "Skills"),
+          probeInfo ? el(Badge, { tone: "outline" }, skills.length + " skills") : null
+        ),
+        selectedNode ? el("div", { className: "a2a-peers-inspector-body" },
+          el("section", { className: "a2a-peers-inspector-section" },
+            el("h3", null, "Health"),
+            el("dl", { className: "a2a-peers-facts" },
+              el("div", null, el("dt", null, "Status"), el("dd", null, nodeStateLabel(selectedNode, probing))),
+              el("div", null, el("dt", null, "Latency"), el("dd", null, selectedNode.latency_ms != null ? selectedNode.latency_ms + " ms" : "—")),
+              el("div", null, el("dt", null, "Last seen"), el("dd", null, formatLastSeen(selectedNode.last_seen)))
+            ),
+            selectedNode.last_error
+              ? el("div", { className: "a2a-peers-error" }, textNode(selectedNode.last_error))
+              : null
+          ),
+          probeInfo ? el("section", { className: "a2a-peers-inspector-section" },
+            el("h3", null, textNode(probeInfo.name || selectedNode.id)),
+            probeInfo.description ? el("p", null, textNode(probeInfo.description)) : null,
+            el("dl", { className: "a2a-peers-facts" },
+              probeInfo.version ? el("div", null, el("dt", null, "Version"), el("dd", null, textNode(probeInfo.version))) : null,
+              probeInfo.protocol ? el("div", null, el("dt", null, "Protocol"), el("dd", null, textNode(probeInfo.protocol))) : null,
+              el("div", null, el("dt", null, "Auth"), el("dd", null, (probeInfo.authRequired || probeInfo.auth_required) ? "Required" : "Not advertised"))
+            )
+          ) : el("div", { className: "a2a-peers-inspector-empty" }, probing ? "Reading Agent Card…" : "Probe this peer to load its Agent Card."),
+          probeInfo ? el("section", { className: "a2a-peers-inspector-section" },
+            el("h3", null, "Capabilities"),
+            enabledCapabilities.length
+              ? el("div", { className: "a2a-peers-chip-list" }, enabledCapabilities.map(function (capability) {
+                  return el(Badge, { key: capability, tone: "outline" }, textNode(capability));
+                }))
+              : el("p", null, "None advertised")
+          ) : null,
+          probeInfo ? el("section", { className: "a2a-peers-inspector-section a2a-peers-skills-section" },
+            el("div", { className: "a2a-peers-section-heading" },
+              el("h3", null, "Skills"),
+              el(Badge, { tone: "outline" }, textNode(skills.length))
+            ),
+            skills.length
+              ? el("div", { className: "a2a-peers-skills-list" }, skills.map(function (skill, index) {
+                  return el("article", { key: textNode(skill.id || index), className: "a2a-peers-skill-row" },
+                    el("strong", null, textNode(skill.name || skill.id || "Skill")),
+                    skill.description ? el("p", null, textNode(skill.description)) : null,
+                    skill.tags && skill.tags.length
+                      ? el("div", { className: "a2a-peers-skill-tags" }, textNode(skill.tags.join(" · ")))
+                      : null
+                  );
+                }))
+              : el("p", null, "No skills advertised")
+          ) : null
+        ) : el("div", { className: "a2a-peers-inspector-empty" }, "Select a peer to inspect it.")
+      ),
+      el("div", { className: "a2a-peers-conversation-list", "aria-label": "Conversations" },
+        el("div", { className: "a2a-peers-nav-heading" },
+          el("span", null, "Conversations"),
+          el("span", null, conversations.length)
+        ),
+        el("div", { className: "a2a-peers-conversation-items" }, conversationItems)
+      )
+    );
 
     return el("div", { className: "a2a-peers-root" },
-      el("div", { className: "a2a-peers-disclosure" }, textNode("Direct A2A — messages go straight to the selected peer. Home routing model bypassed. Only configured a2a_agents are reachable.")),
-      el("div", { className: "a2a-peers-layout" },
-        el("div", { className: "a2a-peers-rail" }, railChildren),
-        el("div", { className: "a2a-peers-main" }, detailChildren)
+      el("header", { className: "a2a-peers-toolbar" },
+        el("div", { className: "a2a-peers-toolbar-copy" },
+          el("h1", null, "A2A Peers"),
+          el("p", null, "Direct sessions with configured agents — home routing is bypassed.")
+        ),
+        el("div", { className: "a2a-peers-toolbar-actions" },
+          el(Badge, { tone: "outline" }, nodes.length + (nodes.length === 1 ? " peer" : " peers")),
+          el(Button, {
+            type: "button",
+            outlined: true,
+            size: "sm",
+            onClick: function () {
+              loadNodes().then(function () {
+                if (selected) doProbe(selected);
+              });
+            },
+            disabled: loadingNodes || probing
+          }, loadingNodes ? "Refreshing…" : "Refresh")
+        )
+      ),
+      el("div", { className: "a2a-peers-workspace" },
+        el("aside", { className: "a2a-peers-peer-nav", "aria-label": "A2A peers" },
+          el("div", { className: "a2a-peers-nav-heading" },
+            el("span", null, "Peers"),
+            el("span", null, nodes.length)
+          ),
+          el("div", { className: "a2a-peers-peer-list", "aria-label": "Configured A2A peers" }, peerOptions)
+        ),
+        conversation,
+        inspector
       )
     );
   }
 
-  var SDK2 = window.__HERMES_PLUGIN_SDK__;
-  if (!SDK2 || !SDK2.React) {
-    // defensive: still register a placeholder so host does not error
-    if (window.__HERMES_PLUGINS__ && window.__HERMES_PLUGINS__.register) {
-      window.__HERMES_PLUGINS__.register("hermes-a2a-peers", function () {
+  var registry = window.__HERMES_PLUGINS__;
+  if (!SDK || !SDK.React) {
+    if (registry && registry.register) {
+      registry.register("hermes-a2a-peers", function () {
         return React ? React.createElement("div", { className: "a2a-peers-root" }, "A2A Peers — SDK not ready") : null;
       });
     }

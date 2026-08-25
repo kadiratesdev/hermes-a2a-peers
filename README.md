@@ -1,45 +1,130 @@
-# hermes-a2a-peers
+# A2A Peers
 
-Standalone Hermes Dashboard plugin that exposes configured `a2a_agents` as safe peers for direct A2A messaging.
+Standalone [Hermes](https://github.com/NousResearch/hermes-agent) Dashboard plugin for talking to configured A2A peers **directly**.
 
-**Disclosure:** Messages go straight to the selected peer; the home routing model is bypassed. Only configured peers are reachable — no arbitrary URL or token UI.
+Pick a node. See if it is online. Send a prompt. Keep more than one conversation per node. The browser never sees peer URLs, bearer tokens, or remote context IDs.
 
-## Layout
+**Disclosure:** an explicit peer send bypasses the home Hermes routing / finalization model. Only peers already listed in `a2a_agents` are reachable. There is no “paste any URL” box.
+
+---
+
+## Install
+
+Requires a working Hermes install with the web Dashboard.
+
+```bash
+hermes plugins install kadiratesdev/hermes-a2a-peers --enable
 ```
-plugin.yaml
-dashboard/manifest.json
-dashboard/plugin_api.py
-dashboard/src/index.js
-dashboard/src/style.css
-dashboard/dist/index.js  # copy of src (documented build)
-dashboard/dist/style.css # copy of src
+
+Then restart the Dashboard process so the plugin backend mounts:
+
+```bash
+# systemd user unit, if you use one
+systemctl --user restart hermes-dashboard.service
+
+# or stop/start whatever launches `hermes dashboard`
 ```
 
-## Build
-No bundler. Source is the dist — copy on change:
+Hard-refresh the Dashboard and open **A2A Peers** (`/a2a-peers`).
+
+`hermes plugins install` clones into `~/.hermes/plugins/hermes-a2a-peers`.  
+`/api/dashboard/plugins/rescan` refreshes the tab/JS only. A **new** `plugin_api.py` needs a Dashboard restart.
+
+Update later:
+
+```bash
+hermes plugins update hermes-a2a-peers
+# restart Dashboard again if backend routes changed
+```
+
+---
+
+## Configure a peer
+
+The plugin does **not** store credentials. Add the peer in Hermes config (`a2a_agents`), then it appears in the tab.
+
+Example shape:
+
+```yaml
+a2a_agents:
+  studio:
+    url: http://100.x.x.x:9900
+    auth:
+      type: bearer
+      token: YOUR_TOKEN
+```
+
+Prefer `hermes config` / the Dashboard config UI over casual hand-edits. A bad indent in `config.yaml` can take the live gateway down.
+
+Tips:
+
+- Keep tailnet / private HTTP peers off the public internet.
+- The Dashboard talks to the peer **server-side**. The browser never opens the node URL, so mixed-content and token leakage to the page are avoided.
+- Do not put the token in chat, screenshots, or this plugin. There is no token field on purpose.
+
+---
+
+## What you get
+
+| Area | Behavior |
+| --- | --- |
+| Peers | Allowlisted `a2a_agents` only. Status, latency, last seen, last error. |
+| Probe | Reads the Agent Card. Skills stay in a collapsed panel. |
+| Chat | Prompt goes to the selected node. `Ctrl+Enter` / `⌘+Enter` sends. |
+| Conversations | Many conversations per node. Titles default to the first user line; rename anytime. |
+| Theme | Inherits the active Dashboard theme. No private color palette. |
+
+Right rail: **Skills** starts closed. The leftover space is the conversation list. Open Skills and the list slides down; close it and the list comes back.
+
+---
+
+## Security model
+
+Browser may send only:
+
+- configured `node_id`
+- message text
+- opaque local conversation handle (`h_…`)
+- optional conversation title
+
+The plugin backend:
+
+- injects auth on the server
+- refuses arbitrary URLs, remote context IDs, timeouts, and metrics paths from the browser
+- keeps Authorization on same-origin redirects only
+- redacts configured secrets even if a peer reflects them
+- bounds message size, response size, and timeouts
+- maps opaque handles → remote context in process memory (24h TTL, max 1000)
+
+Conversation handles survive a browser reload while the Dashboard process stays up. A Dashboard restart clears the in-memory index on purpose.
+
+---
+
+## Develop
+
+No bundler. `dashboard/src/` is copied to `dashboard/dist/`.
 
 ```bash
 cp dashboard/src/index.js dashboard/dist/index.js
 cp dashboard/src/style.css dashboard/dist/style.css
+python -m pytest -q
 ```
 
-## Backend
-- FastAPI `APIRouter` at `router` in `dashboard/plugin_api.py`
-- Config via `hermes_cli.config.load_config` lazily (patchable, HERMES_HOME aware)
-- Only `a2a_agents` IDs with strict `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`
-- Secret-safe DTOs omit url/auth/token/headers/tenant/raw/connection
-- Messages use Hermes' A2A protocol, redaction, audit, persistence and metrics helpers through a same-origin transport adapter; browser input is limited to peer id, message and opaque handle
-- Probe and send both enforce the configured origin for Agent Card JSON-RPC URLs and redirects; no Agent Card can move bearer auth to another host
-- Sanitized card DTO: name/description/version/capabilities/skills(id/name/description/tags)/protocol/authRequired; configured peer secrets are redacted even if a malicious peer reflects them
-- Network hardening: configured-peer allowlist only, timeout ≤10s probe (≤300s messages), bounded card/RPC responses (256 KiB/1 MiB), JSON object only, normalized errors without URL/token leakage
-- Opaque handles via `secrets.token_urlsafe`, process-memory map handle→node+remoteCtx with TTL/size pruning, cross-node denied, never exposes remote context
-- Limits: message ≤20000 chars, reply/error/transcript bounded, transcript via `protocol.load_conversation` after handle validation
-- In-memory health under lock, no poller, async endpoints with `asyncio.to_thread`
+Layout:
 
-## Frontend
-- Plain IIFE using host `window.__HERMES_PLUGIN_SDK__` React/SDK, `SDK.fetchJSON` only, no `window.fetch`/imports/JSX
-- Dark, responsive, content-first full-width; keyboard-operable node rail/cards + selected details + status/latency/lastSeen/error, sanitized capabilities/skills, prompt composer, task state, new/continue conversation and transcript
-- Text via text nodes/pre-wrap, no innerHTML, CSS scoped `.a2a-peers-*`
+```
+plugin.yaml
+dashboard/manifest.json
+dashboard/plugin_api.py
+dashboard/src/{index.js,style.css}
+dashboard/dist/{index.js,style.css}   # what the Dashboard loads
+tests/
+```
 
-## Plugin meta
-- name `hermes-a2a-peers`, version `0.1.0`, kind `standalone`, icon `Globe`, tab `/a2a-peers` after chat, api `plugin_api.py`
+IIFE only: host `window.__HERMES_PLUGIN_SDK__`, `SDK.fetchJSON`, no `import` / JSX / bundled React.
+
+---
+
+## License
+
+MIT © Abdulkadir Ateş

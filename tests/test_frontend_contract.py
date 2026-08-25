@@ -168,3 +168,159 @@ def test_frontend_does_not_tell_user_to_hand_edit_config_yaml():
 def test_frontend_has_accessible_message_composer():
     js = find_dist_js().read_text(encoding="utf-8")
     assert '"aria-label": "Message' in js
+
+
+def test_frontend_css_inherits_the_active_dashboard_theme_without_own_palette():
+    css = (PROJECT_ROOT / "dashboard" / "src" / "style.css").read_text(encoding="utf-8")
+
+    for token in (
+        "--color-card",
+        "--color-foreground",
+        "--color-muted",
+        "--color-muted-foreground",
+        "--color-border",
+        "--color-primary",
+        "--color-ring",
+        "--theme-radius",
+        "--theme-spacing-mul",
+    ):
+        assert f"var({token}" in css, f"plugin CSS must consume host theme token {token}"
+
+    assert "font-family: inherit" in css
+    assert "color: inherit" in css
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl)a?\(", css), (
+        "plugin CSS must not ship a fixed color palette; use active Dashboard tokens"
+    )
+
+
+def test_frontend_uses_host_sdk_primitives_for_actions_and_status():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert re.search(r"\bButton\s*=\s*comps\.Button", js)
+    assert re.search(r"\bBadge\s*=\s*comps\.Badge", js)
+    assert 'el(Button,' in js
+    assert 'el(Badge,' in js
+
+
+def test_frontend_has_task_focused_peer_conversation_and_inspector_regions():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    for region in (
+        "a2a-peers-toolbar",
+        "a2a-peers-peer-nav",
+        "a2a-peers-conversation",
+        "a2a-peers-transcript-viewport",
+        "a2a-peers-composer-dock",
+        "a2a-peers-inspector",
+    ):
+        assert region in js, f"missing task-focused UI region {region}"
+
+    assert '"aria-label": "A2A peers"' in js
+    assert 'el("details"' in js
+    assert 'el("summary"' in js
+    assert js.index("a2a-peers-conversation") < js.index("a2a-peers-inspector")
+
+
+def test_message_composer_supports_cross_platform_keyboard_send_shortcut():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert "event.ctrlKey" in js
+    assert "event.metaKey" in js
+    assert 'event.key === "Enter"' in js
+    assert "event.preventDefault()" in js
+    assert "Ctrl/⌘ + Enter" in js
+
+
+def test_frontend_uses_only_supported_host_badge_tones():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert '"danger"' not in js
+    assert '"destructive"' in js
+
+
+def test_async_peer_responses_are_guarded_against_selection_changes():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert "selectedRef.current" in js
+    assert "target === selectedRef.current" in js
+    assert "target !== selectedRef.current" in js
+
+
+def test_probe_results_use_latest_request_generation_only():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert "probeRequestRef.current" in js
+    assert "requestId !== probeRequestRef.current" in js
+    assert "loadingNodes || probing" in js
+
+
+def test_peer_navigation_uses_button_semantics_and_exposes_status_to_assistive_tech():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert 'role: "listbox"' not in js
+    assert 'role: "option"' not in js
+    assert '"aria-pressed": isSelected' in js
+    assert '"aria-label": textNode(node.id) + ", " + nodeStateLabel' in js
+
+
+def test_peer_button_restores_visible_line_height_over_host_leading_zero():
+    css = (PROJECT_ROOT / "dashboard" / "src" / "style.css").read_text(encoding="utf-8")
+
+    peer_option = re.search(r"\.a2a-peers-peer-option\s*\{([^}]+)\}", css, re.DOTALL)
+    node_label = re.search(r"\.a2a-peers-node-id\s*\{([^}]+)\}", css, re.DOTALL)
+    assert peer_option is not None
+    assert node_label is not None
+    assert re.search(r"line-height:\s*(?!0(?:[;\s]|$))", peer_option.group(1))
+    assert re.search(r"line-height:\s*(?!0(?:[;\s]|$))", node_label.group(1))
+
+
+def test_frontend_uses_nous_button_props_instead_of_unsupported_variant():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert "variant:" not in js
+    assert "ghost: !isSelected" in js
+    assert "outlined: true" in js
+
+
+def test_frontend_supports_multiple_conversations_per_node():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert "conversations = _conversations[0]" in js
+    assert "loadConversations" in js
+    assert '"/conversations?limit=100"' in js
+    assert "a2a-peers-conversation-list" in js
+    assert '"aria-label": "Switch conversation"' in js
+    assert "transcriptRequestRef.current" in js
+
+
+def test_right_rail_keeps_skills_collapsed_and_lists_titled_conversations():
+    src = find_src_js()
+    assert src is not None
+    js = src.read_text(encoding="utf-8")
+
+    assert "inspectorOpen" in js
+    assert "open: inspectorOpen" in js
+    assert "open: true" not in js
+    assert "a2a-peers-conversation-list" in js
+    assert "conversation.title" in js
+    assert '"aria-label": "Rename conversation"' in js
+    assert "method: \"PATCH\"" in js
+    assert js.index("a2a-peers-inspector") < js.index("a2a-peers-conversation-list")

@@ -37,6 +37,7 @@ _MAX_MESSAGE_TIMEOUT = 300
 _DEFAULT_MESSAGE_TIMEOUT = 120
 _HANDLE_TTL_SECONDS = 24 * 60 * 60
 _MAX_HANDLES = 1_000
+_MAX_TITLE_CHARS = 80
 
 _health: dict[str, dict[str, Any]] = {}
 _health_lock = threading.RLock()
@@ -148,6 +149,25 @@ def _redact_peer_secrets(value: Any, peer: dict) -> str:
     for secret in _peer_secret_values(peer):
         text = text.replace(secret, "[REDACTED]")
     return text
+
+
+def _sanitize_title(value: Any, peer: dict) -> str:
+    text = _redact_peer_secrets(value, peer)
+    first = text.splitlines()[0].strip() if text else ""
+    first = re.sub(r"\s+", " ", first)
+    return first[:_MAX_TITLE_CHARS]
+
+
+def _conversation_dto(handle: str, record: dict[str, Any], peer: dict) -> dict[str, Any]:
+    title = _sanitize_title(record.get("title"), peer)
+    if not title:
+        title = "New conversation"
+    return {
+        "handle": handle,
+        "created_at": float(record.get("created_at") or 0),
+        "last_used": float(record.get("last_used") or 0),
+        "title": title,
+    }
 
 
 def _bounded_timeout(value: Any, *, maximum: int, default: int) -> int:
@@ -495,6 +515,8 @@ def _new_handle(node_id: str, context_id: str) -> str:
             "context_id": context_id,
             "created_at": now,
             "last_used": now,
+            "title": "",
+            "title_custom": False,
         }
     return handle
 
@@ -629,12 +651,65 @@ async def post_message(node_id: str, request: Request):
                 record["last_used"] = time.time()
     else:
         handle = _new_handle(node_id, str(reply_context or context_id))
+    safe_message = _redact_peer_secrets(message, peer)
+    with _handles_lock:
+        record = _handles.get(handle)
+        if record is not None and not record.get("title_custom") and not str(record.get("title") or "").strip():
+            record["title"] = _sanitize_title(safe_message, peer)
     _remember_fallback(
         handle,
-        _redact_peer_secrets(message, peer),
+        safe_message,
         reply,
     )
     return {"handle": handle, "reply": reply, "state": state}
+
+
+@router.get("/nodes/{node_id}/conversations")
+async def list_conversations(
+    node_id: str,
+    limit: int = Query(100, ge=1, le=200),
+):
+    _validate_node(node_id)
+
+    def build() -> list[dict[str, Any]]:
+        peer = _get_peers().get(node_id) or {}
+        with _handles_lock:
+            _prune_handles(time.time())
+            conversations = [
+                _conversation_dto(handle, record, peer if isinstance(peer, dict) else {})
+                for handle, record in _handles.items()
+                if record.get("node_id") == node_id
+            ]
+        conversations.sort(key=lambda item: item["last_used"], reverse=True)
+        return conversations[:limit]
+
+    return {"conversations": await asyncio.to_thread(build)}
+
+
+@router.patch("/nodes/{node_id}/conversations/{handle}")
+async def rename_conversation(node_id: str, handle: str, request: Request):
+    peer = _validate_node(node_id)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or set(body) - {"title"}:
+        raise HTTPException(status_code=400, detail="unsupported request field")
+    raw_title = body.get("title")
+    if not isinstance(raw_title, str) or not raw_title.strip():
+        raise HTTPException(status_code=400, detail="title is required")
+    title = _sanitize_title(raw_title, peer)
+    if not title:
+        raise HTTPException(status_code=400, detail="title is required")
+    _resolve_handle(node_id, handle)
+    with _handles_lock:
+        record = _handles.get(handle)
+        if record is None or record.get("node_id") != node_id:
+            raise HTTPException(status_code=404, detail="unknown conversation handle")
+        record["title"] = title
+        record["title_custom"] = True
+        record["last_used"] = time.time()
+    return {"handle": handle, "title": title}
 
 
 @router.get("/nodes/{node_id}/conversations/{handle}")
