@@ -179,9 +179,20 @@ def blocked_network(monkeypatch):
         import httpx
         monkeypatch.setattr(httpx, "get", _block)
         monkeypatch.setattr(httpx, "post", _block)
-        # httpx.Client methods
+        # httpx.Client methods — but let starlette TestClient through: it
+        # subclasses httpx.Client yet talks to the app in-process over ASGI,
+        # performing no real network I/O.
         if hasattr(httpx.Client, "get"):
-            monkeypatch.setattr(httpx.Client, "get", _block)
+            real_client_get = httpx.Client.get
+
+            def _block_client_get(self, *a, **kw):
+                if "TestClient" in {c.__name__ for c in type(self).__mro__}:
+                    return real_client_get(self, *a, **kw)
+                raise AssertionError(
+                    "Real network blocked in tests — use monkeypatch stub"
+                )
+
+            monkeypatch.setattr(httpx.Client, "get", _block_client_get)
     except Exception:
         pass
     # Block requests if present
